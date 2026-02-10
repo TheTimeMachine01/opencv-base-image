@@ -1,0 +1,66 @@
+FROM archlinux:latest AS opencv_builder
+
+ENV OPENCV_VERSION=4.9.0
+ENV INSTALL_DIR=/usr/local
+
+# Install only what's needed for compilation
+RUN pacman -Syu --noconfirm && \
+    pacman -S --noconfirm --needed \
+    base-devel cmake git jdk21-openjdk unzip \
+    libjpeg-turbo libpng libtiff ffmpeg v4l-utils \
+    tbb mesa
+
+# Download, extract, and copy OpenCV Java bindings
+WORKDIR /opt/opencv_build
+
+RUN git clone https://github.com/opencv/opencv.git -b ${OPENCV_VERSION} --depth 1 \
+    && git clone https://github.com/opencv/opencv_contrib.git -b ${OPENCV_VERSION} --depth 1
+
+WORKDIR /opt/opencv_build/opencv/build
+
+RUN cmake \
+    -D CMAKE_BUILD_TYPE=RELEASE \
+    -D CMAKE_INSTALL_PREFIX=${INSTALL_DIR} \
+    -D BUILD_JAVA=ON \
+    -D BUILD_FAT_JAVA_LIB=OFF \
+    -D BUILD_SHARED_LIBS=OFF \
+    -D OPENCV_EXTRA_MODULES_PATH=/opt/opencv_build/opencv_contrib/modules \
+    -D BUILD_EXAMPLES=OFF \
+    -D BUILD_TESTS=OFF \
+    -D BUILD_PERF_TESTS=OFF \
+    -D BUILD_opencv_python2=OFF \
+    -D BUILD_opencv_python3=OFF \
+    -D WITH_GTK_2_X=OFF \
+    -D WITH_FFMPEG=ON \
+    -D WITH_V4L=ON ../ \
+    && make -j$(nproc) && make install
+
+# Consolidate artifacts to a known location
+RUN mkdir -p /opt/opencv_artifacts/lib && \
+    find /usr/local -name "opencv-*.jar" -exec cp {} /opt/opencv_artifacts/ \; && \
+    find /usr/local -name "libopencv_java*.so" -exec cp {} /opt/opencv_artifacts/lib/ \;
+
+# Base Runtime Image
+FROM archlinux:latest
+
+WORKDIR /opt/opencv
+
+# Runtime optimization: Install only runtime dependencies
+RUN pacman -Syu --noconfirm && \
+    pacman -S --noconfirm --needed \
+    jdk21-openjdk \
+    libjpeg-turbo libpng libtiff ffmpeg \
+    tbb mesa \
+    && pacman -Sc --noconfirm
+
+# Copy compiled OpenCV artifacts
+RUN mkdir -p /opt/opencv/lib
+COPY --from=opencv_builder /opt/opencv_artifacts/*.jar /opt/opencv/
+COPY --from=opencv_builder /opt/opencv_artifacts/lib/*.so /opt/opencv/lib/
+
+# Set ENV for consumers
+ENV JAVA_OPTS="-Djava.library.path=/opt/opencv/lib -XX:TieredStopAtLevel=1"
+ENV LD_LIBRARY_PATH="/opt/opencv/lib:${LD_LIBRARY_PATH}"
+
+# Add OpenCV JAR to CLASSPATH for easy access
+ENV CLASSPATH="/opt/opencv/*:${CLASSPATH}"
