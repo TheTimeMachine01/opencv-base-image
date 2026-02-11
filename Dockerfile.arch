@@ -1,7 +1,9 @@
-FROM archlinux:latest AS opencv_builder
+FROM archlinux:base AS opencv_builder
 
 ENV OPENCV_VERSION=4.9.0
 ENV INSTALL_DIR=/usr/local
+ENV ACTUAL_OPENCV_JAR_NAME="opencv-490.jar"
+ENV ACTUAL_OPENCV_LIB_NAME="libopencv_java490.so"
 
 # Install only what's needed for compilation
 RUN pacman -Syu --noconfirm && \
@@ -35,15 +37,22 @@ RUN cmake \
     -D WITH_V4L=ON ../ \
     && make -j$(nproc) && make install
 
+# Verify the specific artifacts exist
+RUN ls -la ${INSTALL_DIR}/share/java/opencv4/${ACTUAL_OPENCV_JAR_NAME}
+
 # Consolidate artifacts to a known location
 RUN mkdir -p /opt/opencv_artifacts/lib && \
-    find /usr/local -name "opencv-*.jar" -exec cp {} /opt/opencv_artifacts/ \; && \
-    find /usr/local -name "libopencv_java*.so" -exec cp {} /opt/opencv_artifacts/lib/ \;
+    cp ${INSTALL_DIR}/share/java/opencv4/${ACTUAL_OPENCV_JAR_NAME} /opt/opencv_artifacts/ && \
+    find ${INSTALL_DIR} -name "${ACTUAL_OPENCV_LIB_NAME}" -exec cp {} /opt/opencv_artifacts/lib/ \;
 
 # Base Runtime Image
-FROM archlinux:latest
+FROM archlinux:base
 
 WORKDIR /opt/opencv
+
+# Redefine ENVs for runtime
+ENV ACTUAL_OPENCV_JAR_NAME="opencv-490.jar"
+ENV ACTUAL_OPENCV_LIB_NAME="libopencv_java490.so"
 
 # Runtime optimization: Install only runtime dependencies
 RUN pacman -Syu --noconfirm && \
@@ -55,8 +64,8 @@ RUN pacman -Syu --noconfirm && \
 
 # Copy compiled OpenCV artifacts
 RUN mkdir -p /opt/opencv/lib
-COPY --from=opencv_builder /opt/opencv_artifacts/*.jar /opt/opencv/
-COPY --from=opencv_builder /opt/opencv_artifacts/lib/*.so /opt/opencv/lib/
+COPY --from=opencv_builder /opt/opencv_artifacts/${ACTUAL_OPENCV_JAR_NAME} /opt/opencv/
+COPY --from=opencv_builder /opt/opencv_artifacts/lib/${ACTUAL_OPENCV_LIB_NAME} /opt/opencv/lib/
 
 # Set ENV for consumers
 ENV JAVA_OPTS="-Djava.library.path=/opt/opencv/lib -XX:TieredStopAtLevel=1"
